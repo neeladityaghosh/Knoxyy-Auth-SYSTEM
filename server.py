@@ -124,7 +124,7 @@ class AuthHandler(BaseHTTPRequestHandler):
         template_dashboard = os.path.join(TEMPLATES_DIR, "dashboard.html")
 
         # Frontend Single Page App Routes
-        if clean_path in ("", "/", "/dashboard", "/portal", "/pricing", "/emulator", "/optimizer", "/settings"):
+        if clean_path in ("", "/", "/dashboard", "/portal", "/pricing", "/emulator", "/optimizer", "/injector", "/settings"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -447,6 +447,7 @@ class AuthHandler(BaseHTTPRequestHandler):
             return
 
         # Product validation: 'all' works for both, otherwise must match requested suite
+        # Valid products: emulator, optimizer, injector, all
         key_prod = (row["product"] or "emulator").lower()
         if key_prod != "all" and req_product and key_prod != req_product:
             conn.close()
@@ -535,16 +536,18 @@ class AuthHandler(BaseHTTPRequestHandler):
         username = (body.get("username") or "User").strip()
         days = body.get("days", 30)
         product = (body.get("product") or "emulator").lower()
-        if product not in ("emulator", "optimizer", "all"):
+        if product not in ("emulator", "optimizer", "injector", "all"):
             # Map store products if submitted as string
             if "opti" in product or "boost" in product or "sensi" in product or "bat" in product or "debloat" in product or "reg" in product or "tweak" in product:
                 product = "optimizer"
+            elif "inject" in product or "hack" in product or "cheat" in product or "mod" in product:
+                product = "injector"
             elif "bundle" in product or "vip" in product or "all" in product:
                 product = "all"
             else:
                 product = "emulator"
 
-        prefix = "KNOXYY-EMU" if product == "emulator" else ("KNOXYY-OPTI" if product == "optimizer" else "KNOXYY-VIP")
+        prefix = "KNOXYY-EMU" if product == "emulator" else ("KNOXYY-OPTI" if product == "optimizer" else ("KNOXYY-INJ" if product == "injector" else "KNOXYY-VIP"))
         key = generate_key_str(prefix)
         created_at = datetime.now(timezone.utc).isoformat()
         expires_at = "LIFETIME" if days == -1 else (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()

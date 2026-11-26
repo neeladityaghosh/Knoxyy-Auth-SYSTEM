@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Sidebar from './components/Sidebar';
 import TopHeader from './components/TopHeader';
 import LandingView from './components/LandingView';
@@ -8,6 +8,7 @@ import PricingView from './components/PricingView';
 import SettingsView from './components/SettingsView';
 import LicenseModal from './components/LicenseModal';
 import DashboardSelectorModal from './components/DashboardSelectorModal';
+import InjectorDashboardView from './components/InjectorDashboardView';
 
 const DEFAULT_SETTINGS = {
   accentColor: '#ef4444',
@@ -66,6 +67,7 @@ export default function App() {
     if (p === 'pricing') return 'pricing';
     if (p === 'emulator') return 'emulator';
     if (p === 'optimizer') return 'optimizer';
+    if (p === 'injector') return 'injector';
     if (p === 'settings') return 'settings';
     if (p === 'dashboard') return 'dashboard_pending';
     return 'landing';
@@ -143,6 +145,7 @@ export default function App() {
       if (p === 'pricing') setView('pricing');
       else if (p === 'emulator') setView('emulator');
       else if (p === 'optimizer') setView('optimizer');
+      else if (p === 'injector') setView('injector');
       else if (p === 'settings') setView('settings');
       else if (p === 'dashboard') {
         setIsSelectorOpen(true);
@@ -249,6 +252,16 @@ export default function App() {
               onAction={handleAction}
               metrics={metrics}
               showToast={showToast}
+              density={settings.density}
+            />
+          )}
+
+          {currentView === 'injector' && (
+            <InjectorDashboardView
+              licenses={licenses}
+              onOpenCreate={openCreateModal}
+              onAction={handleAction}
+              metrics={metrics}
               density={settings.density}
             />
           )}

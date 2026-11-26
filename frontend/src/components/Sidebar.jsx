@@ -1,5 +1,5 @@
-﻿import React from 'react';
-import { Compass, Cpu, Zap, CreditCard, RotateCw, Plus, SlidersHorizontal } from 'lucide-react';
+import React from 'react';
+import { Compass, Cpu, Zap, CreditCard, RotateCw, Plus, SlidersHorizontal, Syringe } from 'lucide-react';
 import { playSound } from '../utils/audio';
 
 export default function Sidebar({ currentView, setView, onOpenCreate, onRefresh, isRefreshing, accentColor = '#ef4444' }) {
@@ -7,6 +7,7 @@ export default function Sidebar({ currentView, setView, onOpenCreate, onRefresh,
     { id: 'landing', label: 'Overview', icon: Compass },
     { id: 'emulator', label: 'Knoxyy Emulator (Red & Black Edition)', icon: Cpu },
     { id: 'optimizer', label: 'Knoxyy Optimizer', icon: Zap },
+    { id: 'injector', label: 'Knoxyy Injector', icon: Syringe },
     { id: 'pricing', label: 'Store & Pricing', icon: CreditCard },
     { id: 'settings', label: 'Settings & Theme', icon: SlidersHorizontal }
   ];
