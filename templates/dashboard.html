@@ -1027,9 +1027,26 @@ let licenses   = [];
 let curFilter  = 'all';
 
 /* ───── Fetch data ───── */
+function _adminHeaders(extra) {
+  let tok = '';
+  try { tok = sessionStorage.getItem('knoxyy_admin_token') || ''; } catch (e) {}
+  return Object.assign({}, extra || {}, tok ? { 'X-Admin-Token': tok } : {});
+}
+function _promptAdminToken() {
+  const t = window.prompt('Enter KNOXYY_ADMIN_TOKEN:');
+  if (t && t.trim()) {
+    try { sessionStorage.setItem('knoxyy_admin_token', t.trim()); } catch (e) {}
+    return true;
+  }
+  return false;
+}
 async function load() {
   try {
-    const r = await fetch('/api/v1/admin/list');
+    const r = await fetch('/api/v1/admin/list', { headers: _adminHeaders() });
+    if (r.status === 401 || r.status === 403) {
+      if (_promptAdminToken()) return load();
+      return;
+    }
     const d = await r.json();
     licenses = d.licenses || [];
     calcStats();
@@ -1181,7 +1198,7 @@ async function submitCreate() {
   const user = document.getElementById('m-user').value.trim()||'User';
   const days = parseInt(document.getElementById('m-days').value);
   const r = await fetch('/api/v1/admin/create_key', {
-    method:'POST', headers:{'Content-Type':'application/json'},
+    method:'POST', headers:_adminHeaders({'Content-Type':'application/json'}),
     body: JSON.stringify({product:prod, username:user, days})
   });
   const d = await r.json();
@@ -1198,7 +1215,7 @@ async function action(act, key) {
   const labels={kick:'Kick',ban:'Ban',unban:'Unban',reset_hwid:'Reset HWID',delete:'⚠ DELETE'};
   if (!confirm(`${labels[act]||act} this license?\n\n${key}`)) return;
   await fetch('/api/v1/admin/action', {
-    method:'POST', headers:{'Content-Type':'application/json'},
+    method:'POST', headers:_adminHeaders({'Content-Type':'application/json'}),
     body: JSON.stringify({action:act, key})
   });
   load();

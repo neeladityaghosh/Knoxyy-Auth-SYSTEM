@@ -2,7 +2,6 @@
 node_modules/
 **/node_modules/
 
-# Production build artifacts (if source is built, but here dist is served by server.py directly)
 # Python cache
 __pycache__/
 *.py[cod]
@@ -12,6 +11,17 @@ __pycache__/
 *.log
 .DS_Store
 Thumbs.db
+
+# Secrets & local keys (NEVER commit)
+secrets/
+*.pem
+*.key
+.env
+.env.*
+admin_token.txt
+*.db-journal
+*.db-wal
+*.db-shm
 
 # Bundle & patch exports
 *.bundle

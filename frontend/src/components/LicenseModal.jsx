@@ -9,7 +9,8 @@ export default function LicenseModal({
   initialDays = 30,
   initialPack = '',
   onCreated,
-  showToast
+  showToast,
+  adminToken = ''
 }) {
   const [product, setProduct] = useState('emulator');
   const [pack, setPack] = useState('');
@@ -68,9 +69,11 @@ export default function LicenseModal({
     e.preventDefault();
     setIsSubmitting(true);
     try {
+      const tok = adminToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('knoxyy_admin_token') || '' : '');
+      const hdrs = tok ? { 'Content-Type': 'application/json', 'X-Admin-Token': tok } : { 'Content-Type': 'application/json' };
       const res = await fetch('/api/v1/admin/create_key', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: hdrs,
         body: JSON.stringify({
           product: product,
           username: username.trim() || 'User',

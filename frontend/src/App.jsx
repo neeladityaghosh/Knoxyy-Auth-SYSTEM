@@ -79,6 +79,26 @@ export default function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [modalState, setModalState] = useState({ isOpen: false, tier: 'Pro', days: 30 });
   const [toasts, setToasts] = useState([]);
+  const [adminToken, setAdminToken] = useState(() => {
+    try { return sessionStorage.getItem('knoxyy_admin_token') || ''; } catch (e) { return ''; }
+  });
+  const [showAdminPrompt, setShowAdminPrompt] = useState(false);
+  const [adminTokenInput, setAdminTokenInput] = useState('');
+
+  const getAdminHeaders = useCallback((extra = {}) => {
+    const tok = adminToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('knoxyy_admin_token') || '' : '');
+    return tok ? { ...extra, 'X-Admin-Token': tok } : { ...extra };
+  }, [adminToken]);
+
+  const handleSaveAdminToken = (e) => {
+    e.preventDefault();
+    const tok = adminTokenInput.trim();
+    if (!tok) return;
+    try { sessionStorage.setItem('knoxyy_admin_token', tok); } catch (err) {}
+    setAdminToken(tok);
+    setAdminTokenInput('');
+    setShowAdminPrompt(false);
+  };
 
   // Toast feedback
   const showToast = useCallback((message) => {
@@ -94,12 +114,17 @@ export default function App() {
     try {
       setIsRefreshing(true);
       const [licRes, metRes] = await Promise.all([
-        fetch('/api/v1/admin/list'),
+        fetch('/api/v1/admin/list', { headers: getAdminHeaders() }),
         fetch('/api/v1/metrics')
       ]);
-      const licData = await licRes.json();
-      if (licData && licData.licenses) {
-        setLicenses(licData.licenses);
+      if (licRes.status === 401 || licRes.status === 403) {
+        setShowAdminPrompt(true);
+      } else {
+        const licData = await licRes.json();
+        if (licData && licData.licenses) {
+          setLicenses(licData.licenses);
+          setShowAdminPrompt(false);
+        }
       }
       const metData = await metRes.json();
       if (metData) {
@@ -110,7 +135,7 @@ export default function App() {
     } finally {
       setIsRefreshing(false);
     }
-  }, []);
+  }, [getAdminHeaders]);
 
   useEffect(() => {
     fetchData();
@@ -181,9 +206,14 @@ export default function App() {
       try {
         const res = await fetch('/api/v1/admin/action', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ action, key })
         });
+        if (res.status === 401 || res.status === 403) {
+          setShowAdminPrompt(true);
+          showToast('Admin token required');
+          return;
+        }
         const data = await res.json();
         if (data.success) {
           showToast(`Action ${actionLabel} executed successfully`);
@@ -300,7 +330,48 @@ export default function App() {
         initialPack={modalState.pack}
         onCreated={fetchData}
         showToast={showToast}
+        adminToken={adminToken}
       />
+
+      {/* Admin Token Gate (shown only when viewing admin consoles without valid token) */}
+      {showAdminPrompt && (currentView === 'emulator' || currentView === 'optimizer' || currentView === 'injector') && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 2500, background: 'rgba(0,0,0,0.78)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center'
+        }}>
+          <form onSubmit={handleSaveAdminToken} style={{
+            background: '#0f1017', border: '1px solid rgba(239,68,68,0.5)',
+            borderRadius: '12px', padding: '24px', width: '380px', maxWidth: '92vw',
+            display: 'flex', flexDirection: 'column', gap: '12px'
+          }}>
+            <h3 style={{ margin: 0, color: '#fff', fontSize: '16px' }}>Admin Token Required</h3>
+            <p style={{ margin: 0, color: '#94a3b8', fontSize: '12px' }}>
+              Enter your KNOXYY_ADMIN_TOKEN to unlock license management.
+            </p>
+            <input
+              type="password"
+              value={adminTokenInput}
+              onChange={(e) => setAdminTokenInput(e.target.value)}
+              placeholder="Paste admin token..."
+              autoFocus
+              style={{
+                background: '#181822', border: '1px solid #334155', color: '#fff',
+                padding: '10px 12px', borderRadius: '8px', fontSize: '13px'
+              }}
+            />
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button type="button" onClick={() => setShowAdminPrompt(false)} style={{
+                background: '#1e293b', color: '#cbd5e1', border: 'none',
+                padding: '8px 14px', borderRadius: '8px', cursor: 'pointer'
+              }}>Cancel</button>
+              <button type="submit" style={{
+                background: '#dc2626', color: '#fff', border: 'none',
+                padding: '8px 16px', borderRadius: '8px', fontWeight: 600, cursor: 'pointer'
+              }}>Unlock</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Toast Notifications */}
       <div style={{
