@@ -9,6 +9,7 @@ import SettingsView from './components/SettingsView';
 import LicenseModal from './components/LicenseModal';
 import DashboardSelectorModal from './components/DashboardSelectorModal';
 import InjectorDashboardView from './components/InjectorDashboardView';
+import FluidCanvas from './components/FluidCanvas';
 
 const DEFAULT_SETTINGS = {
   accentColor: '#ef4444',
@@ -263,35 +264,33 @@ export default function App() {
 
   return (
     <div className="app-container">
-      {/* Sidebar with Knoxyy logo & clean navigation */}
-      <Sidebar
-        currentView={currentView}
-        setView={handleSetView}
-        onOpenCreate={openCreateModal}
-        onRefresh={fetchData}
-        isRefreshing={isRefreshing}
-        accentColor={settings.accentColor}
-      />
+      {/* Animated Fluid Liquid Ruby Backdrop + Interactive Particle Canvas */}
+      <div className="fluid-bg-wrap" aria-hidden="true">
+        <div className="fluid-bg-layer" />
+        <div className="fluid-bg-scrim" />
+      </div>
+      <FluidCanvas />
 
-      {/* Main Container */}
+      {/* Main Container — Fluid Glass Top Pill Layout */}
       <main className="main-content">
         <div className="content-inner">
-          {/* Top Header without pills or traffic lights */}
           <TopHeader
             currentView={currentView}
+            setView={handleSetView}
             onOpenCreate={openCreateModal}
-            onOpenSelector={() => setIsSelectorOpen(true)}
-            accentColor={settings.accentColor}
+            onRefresh={fetchData}
+            isRefreshing={isRefreshing}
           />
 
           {/* Views */}
           {currentView === 'landing' && (
             <LandingView
+              licenses={licenses}
               onNavigateToEmulator={() => handleSetView('emulator')}
               onNavigateToOptimizer={() => handleSetView('optimizer')}
-              onNavigateToPricing={() => handleSetView('pricing')}
+              onNavigateToInjector={() => handleSetView('injector')}
+              onAction={handleAction}
               metrics={metrics}
-              settings={settings}
             />
           )}
 
@@ -363,23 +362,26 @@ export default function App() {
         adminToken={adminToken}
       />
 
-      {/* Full-Site Admin Token Gate (asked immediately when website opens) */}
+      {/* Full-Site Liquid Glass Admin Token Gate (+20% blur -> 24px) */}
       {showAdminPrompt && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 2500,
-          background: 'rgba(4,4,8,0.92)', backdropFilter: 'blur(10px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center'
-        }}>
-          <form onSubmit={handleSaveAdminToken} style={{
-            background: '#0f1017', border: '1px solid rgba(239,68,68,0.55)',
-            borderRadius: '14px', padding: '28px', width: '380px', maxWidth: '92vw',
-            boxShadow: '0 20px 60px rgba(0,0,0,0.75)',
-            display: 'flex', flexDirection: 'column', gap: '12px'
-          }}>
-            <h3 style={{ margin: 0, color: '#fff', fontSize: '18px', fontWeight: 700 }}>Knoxyy Admin Access</h3>
-            <p style={{ margin: 0, color: '#94a3b8', fontSize: '12.5px' }}>
-              Enter your admin token to unlock the Knoxyy Control Portal.
-            </p>
+        <div className="glass-modal-backdrop">
+          <form
+            onSubmit={handleSaveAdminToken}
+            className="liquid-glass-strong glass-spotlight"
+            style={{
+              borderRadius: '28px', padding: '32px 30px', width: '400px', maxWidth: '94vw',
+              display: 'flex', flexDirection: 'column', gap: '14px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <img src="/logo.png" alt="Knoxyy" className="gothic-crest-glow" style={{ width: '36px', height: '36px', objectFit: 'contain' }} />
+              <div>
+                <h3 style={{ margin: 0, color: '#fff', fontSize: '18px', fontWeight: 800, fontFamily: 'var(--font-display)' }}>Knoxyy Admin Access</h3>
+                <p style={{ margin: 0, color: 'rgba(226,232,240,0.68)', fontSize: '12px' }}>
+                  RSA-2048 Protected Control Portal
+                </p>
+              </div>
+            </div>
             <input
               type="password"
               value={adminTokenInput}
@@ -388,18 +390,29 @@ export default function App() {
               autoFocus
               disabled={isVerifyingToken}
               style={{
-                background: '#181822', border: adminError ? '1px solid #ef4444' : '1px solid #334155',
-                color: '#fff', padding: '11px 13px', borderRadius: '8px', fontSize: '13.5px', outline: 'none'
+                background: 'rgba(0,0,0,0.34)',
+                border: adminError ? '1px solid rgba(244,63,94,0.85)' : '1px solid rgba(255,255,255,0.18)',
+                color: '#fff', padding: '12px 14px', borderRadius: '14px',
+                fontSize: '14px', outline: 'none',
+                boxShadow: 'inset 0 1px 4px rgba(0,0,0,0.45)'
               }}
             />
             {adminError && (
-              <div style={{ color: '#f87171', fontSize: '12px', fontWeight: 600 }}>{adminError}</div>
+              <div style={{ color: '#fda4af', fontSize: '12px', fontWeight: 600 }}>{adminError}</div>
             )}
-            <button type="submit" disabled={isVerifyingToken} style={{
-              background: isVerifyingToken ? '#7f1d1d' : '#dc2626', color: '#fff', border: 'none',
-              padding: '10px 16px', borderRadius: '8px', fontWeight: 600, fontSize: '13.5px',
-              cursor: isVerifyingToken ? 'wait' : 'pointer', marginTop: '4px'
-            }}>{isVerifyingToken ? 'Verifying...' : 'Unlock Portal'}</button>
+            <button
+              type="submit"
+              disabled={isVerifyingToken}
+              className="liquid-btn-primary"
+              style={{
+                padding: '11px 18px',
+                fontSize: '13.5px',
+                cursor: isVerifyingToken ? 'wait' : 'pointer',
+                marginTop: '2px'
+              }}
+            >
+              {isVerifyingToken ? 'Verifying...' : 'Unlock Portal'}
+            </button>
           </form>
         </div>
       )}

@@ -64,7 +64,7 @@ def _load_secrets():
     local = {}
     if os.path.isfile(SECRETS_FILE):
         try:
-            with open(SECRETS_FILE, "r", encoding="utf-8") as f:
+            with open(SECRETS_FILE, "r", encoding="utf-8-sig") as f:
                 local = json.load(f)
         except Exception:
             local = {}
@@ -324,6 +324,41 @@ class AuthHandler(BaseHTTPRequestHandler):
             self._apply_security_headers(is_api=False)
             self.end_headers()
             self.wfile.write(raw)
+
+        elif clean_path in ("/glass-bg.jpg", "/wallpaper.jpg", "/wallpaper.png"):
+            fname = os.path.basename(clean_path)
+            fpath = os.path.realpath(os.path.join(DIST_DIR, fname))
+            dist_root = os.path.realpath(DIST_DIR)
+            if fpath.startswith(dist_root + os.sep) and os.path.isfile(fpath):
+                mime = "image/png" if fname.endswith(".png") else "image/jpeg"
+                with open(fpath, "rb") as f:
+                    raw = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self._apply_security_headers(is_api=False)
+                self.end_headers()
+                self.wfile.write(raw)
+            else:
+                self._send_response(404, {"error": "Image not found"})
+
+        elif clean_path.startswith("/sounds/"):
+            snd_root = os.path.realpath(os.path.join(DIST_DIR, "sounds"))
+            snd_name = os.path.basename(clean_path)
+            snd_file = os.path.realpath(os.path.join(snd_root, snd_name))
+            if snd_file.startswith(snd_root + os.sep) and snd_file.endswith(".wav") and os.path.isfile(snd_file):
+                with open(snd_file, "rb") as f:
+                    raw = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self._apply_security_headers(is_api=False)
+                self.end_headers()
+                self.wfile.write(raw)
+            else:
+                self._send_response(404, {"error": "Sound not found"})
 
         elif clean_path.startswith("/assets/"):
             assets_root = os.path.realpath(os.path.join(DIST_DIR, "assets"))
