@@ -35,6 +35,8 @@ PORT = int(os.environ.get("PORT", 8080))
 MAX_BODY_BYTES = 65536
 NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 MAX_CLOCK_SKEW_SEC = 300
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+VER_RE = re.compile(r"^[0-9]{1,4}(\.[0-9]{1,4}){1,3}$")
 ALLOW_LEGACY = os.environ.get("KNOXYY_ALLOW_LEGACY", "0") == "1"
 
 # SHA-256 DigestInfo DER prefix (RFC 8017 Section 9.2)
@@ -186,6 +188,24 @@ class RateLimiter:
 RATE_LIMITER = RateLimiter()
 
 
+def _validate_ota_url(url: str) -> bool:
+    if not url:
+        return True
+    if any(ch.isspace() or ord(ch) < 32 for ch in url) or len(url) > 512:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url)
+        return parsed.scheme.lower() == "https" and bool(parsed.netloc) and "." in parsed.netloc
+    except Exception:
+        return False
+
+
+def _validate_sha256_hex(val: str) -> bool:
+    if not val:
+        return True
+    return bool(SHA256_HEX_RE.match(val.strip().lower()))
+
+
 def init_db():
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
@@ -203,6 +223,20 @@ def init_db():
             product TEXT DEFAULT 'emulator'
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ota_manifest (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            launcher_ver TEXT DEFAULT '7.2.0',
+            launcher_url TEXT DEFAULT '',
+            launcher_sha256 TEXT DEFAULT '',
+            apk_ver TEXT DEFAULT '69.67.1',
+            apk_url TEXT DEFAULT '',
+            apk_sha256 TEXT DEFAULT '',
+            mandatory INTEGER DEFAULT 0,
+            notes TEXT DEFAULT '',
+            updated_at TEXT
+        )
+    """)
     conn.commit()
     cursor.execute("PRAGMA table_info(licenses)")
     cols = [c[1] for c in cursor.fetchall()]
@@ -210,6 +244,53 @@ def init_db():
         cursor.execute("ALTER TABLE licenses ADD COLUMN product TEXT DEFAULT 'emulator'")
         conn.commit()
     conn.close()
+
+
+def get_ota_manifest() -> dict:
+    default = {
+        "launcher_ver": "7.2.0",
+        "launcher_url": "",
+        "launcher_sha256": "",
+        "apk_ver": "69.67.1",
+        "apk_url": "",
+        "apk_sha256": "",
+        "mandatory": False,
+        "notes": "",
+        "updated_at": "",
+    }
+    env_raw = os.environ.get("KNOXYY_UPDATE_MANIFEST_JSON", "").strip()
+    if env_raw:
+        try:
+            env_obj = json.loads(env_raw)
+            if isinstance(env_obj, dict):
+                for k in ("launcher_ver", "launcher_url", "launcher_sha256", "apk_ver", "apk_url", "apk_sha256", "notes", "updated_at"):
+                    if k in env_obj and env_obj[k] is not None:
+                        default[k] = str(env_obj[k]).strip()
+                if "mandatory" in env_obj:
+                    default["mandatory"] = bool(env_obj["mandatory"])
+        except Exception:
+            pass
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM ota_manifest WHERE id = 1")
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return {
+                "launcher_ver": row["launcher_ver"] or default["launcher_ver"],
+                "launcher_url": row["launcher_url"] or "",
+                "launcher_sha256": (row["launcher_sha256"] or "").lower(),
+                "apk_ver": row["apk_ver"] or default["apk_ver"],
+                "apk_url": row["apk_url"] or "",
+                "apk_sha256": (row["apk_sha256"] or "").lower(),
+                "mandatory": bool(row["mandatory"]),
+                "notes": row["notes"] or "",
+                "updated_at": row["updated_at"] or "",
+            }
+    except Exception:
+        pass
+    return default
 
 
 def get_db():
@@ -450,6 +531,14 @@ class AuthHandler(BaseHTTPRequestHandler):
             conn.close()
             self._send_response(200, {"licenses": rows})
 
+        elif clean_path == "/api/v1/admin/update":
+            if not self._check_admin_auth():
+                return
+            self._send_response(200, {"success": True, "manifest": get_ota_manifest()})
+
+        elif clean_path == "/api/v1/update/manifest":
+            self.handle_update_manifest()
+
         elif clean_path == "/api/v1/health":
             self._send_response(200, {
                 "status": "online",
@@ -534,6 +623,10 @@ class AuthHandler(BaseHTTPRequestHandler):
             if not self._check_admin_auth():
                 return
             self.handle_admin_action(body)
+        elif path == "/api/v1/admin/update":
+            if not self._check_admin_auth():
+                return
+            self.handle_admin_update(body)
         else:
             self._send_response(404, {"error": "Endpoint not found"})
 
@@ -895,6 +988,97 @@ class AuthHandler(BaseHTTPRequestHandler):
             self._send_response(404, {"success": False, "error": "Key not found."})
             return
         self._send_response(200, {"success": True})
+
+    def handle_update_manifest(self):
+        client_ip = self._client_ip()
+        if not RATE_LIMITER.allow("update", client_ip, 60, 60.0):
+            self._send_response(429, {"success": False, "message": "Too many requests."})
+            return
+        if not SECRETS["rsa_ready"]:
+            self._send_response(503, {"success": False, "message": "Update signing unavailable."})
+            return
+
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        nonce = (qs.get("nonce", [""])[0] or "").strip()
+        if nonce and not NONCE_RE.match(nonce):
+            self._send_response(400, {"success": False, "message": "Invalid nonce."})
+            return
+
+        m = get_ota_manifest()
+        ts = str(int(time.time()))
+        l_ver = m["launcher_ver"]
+        l_url = m["launcher_url"]
+        l_sha = m["launcher_sha256"]
+        a_ver = m["apk_ver"]
+        a_url = m["apk_url"]
+        a_sha = m["apk_sha256"]
+        mand = "1" if m["mandatory"] else "0"
+        notes = m["notes"]
+        notes_b64 = b64u_text(notes)
+        canonical = f"UPD|1|{nonce}|{ts}|{l_ver}|{l_url}|{l_sha}|{a_ver}|{a_url}|{a_sha}|{mand}|{notes_b64}"
+        sig = rsa_sign_sha256(canonical)
+
+        self._send_response(200, {
+            "success": True,
+            "nonce": nonce,
+            "ts": ts,
+            "launcher_ver": l_ver,
+            "launcher_url": l_url,
+            "launcher_sha256": l_sha,
+            "apk_ver": a_ver,
+            "apk_url": a_url,
+            "apk_sha256": a_sha,
+            "mandatory": bool(m["mandatory"]),
+            "notes": notes,
+            "notes_b64": notes_b64,
+            "updated_at": m["updated_at"],
+            "sig": sig,
+        })
+
+    def handle_admin_update(self, body: dict):
+        cur = get_ota_manifest()
+        l_ver = str(body.get("launcher_ver", cur["launcher_ver"])).strip()
+        l_url = str(body.get("launcher_url", cur["launcher_url"])).strip()
+        l_sha = str(body.get("launcher_sha256", cur["launcher_sha256"])).strip().lower()
+        a_ver = str(body.get("apk_ver", cur["apk_ver"])).strip()
+        a_url = str(body.get("apk_url", cur["apk_url"])).strip()
+        a_sha = str(body.get("apk_sha256", cur["apk_sha256"])).strip().lower()
+        mandatory = 1 if bool(body.get("mandatory", cur["mandatory"])) else 0
+        notes = str(body.get("notes", cur["notes"]))[:500]
+
+        if not VER_RE.match(l_ver) or not VER_RE.match(a_ver):
+            self._send_response(400, {"success": False, "error": "Invalid version format (expected X.Y.Z)."})
+            return
+        if not _validate_ota_url(l_url) or not _validate_ota_url(a_url):
+            self._send_response(400, {"success": False, "error": "Update URLs must use https://."})
+            return
+        if not _validate_sha256_hex(l_sha) or not _validate_sha256_hex(a_sha):
+            self._send_response(400, {"success": False, "error": "SHA-256 must be 64 lowercase hex chars."})
+            return
+        if (l_url and not l_sha) or (a_url and not a_sha):
+            self._send_response(400, {"success": False, "error": "SHA-256 required whenever URL is set."})
+            return
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO ota_manifest (id, launcher_ver, launcher_url, launcher_sha256, apk_ver, apk_url, apk_sha256, mandatory, notes, updated_at)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                launcher_ver = excluded.launcher_ver,
+                launcher_url = excluded.launcher_url,
+                launcher_sha256 = excluded.launcher_sha256,
+                apk_ver = excluded.apk_ver,
+                apk_url = excluded.apk_url,
+                apk_sha256 = excluded.apk_sha256,
+                mandatory = excluded.mandatory,
+                notes = excluded.notes,
+                updated_at = excluded.updated_at
+        """, (l_ver, l_url, l_sha, a_ver, a_url, a_sha, mandatory, notes, now_iso))
+        conn.commit()
+        conn.close()
+        self._send_response(200, {"success": True, "manifest": get_ota_manifest()})
 
 
 def run_server():
