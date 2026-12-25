@@ -82,22 +82,46 @@ export default function App() {
   const [adminToken, setAdminToken] = useState(() => {
     try { return sessionStorage.getItem('knoxyy_admin_token') || ''; } catch (e) { return ''; }
   });
-  const [showAdminPrompt, setShowAdminPrompt] = useState(false);
+  const [showAdminPrompt, setShowAdminPrompt] = useState(() => {
+    try { return !(sessionStorage.getItem('knoxyy_admin_token') || '').trim(); } catch (e) { return true; }
+  });
   const [adminTokenInput, setAdminTokenInput] = useState('');
+  const [adminError, setAdminError] = useState('');
+  const [isVerifyingToken, setIsVerifyingToken] = useState(false);
 
   const getAdminHeaders = useCallback((extra = {}) => {
     const tok = adminToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('knoxyy_admin_token') || '' : '');
     return tok ? { ...extra, 'X-Admin-Token': tok } : { ...extra };
   }, [adminToken]);
 
-  const handleSaveAdminToken = (e) => {
+  const handleSaveAdminToken = async (e) => {
     e.preventDefault();
     const tok = adminTokenInput.trim();
-    if (!tok) return;
-    try { sessionStorage.setItem('knoxyy_admin_token', tok); } catch (err) {}
-    setAdminToken(tok);
-    setAdminTokenInput('');
-    setShowAdminPrompt(false);
+    if (!tok) {
+      setAdminError('Please enter your admin token.');
+      return;
+    }
+    setIsVerifyingToken(true);
+    setAdminError('');
+    try {
+      const res = await fetch('/api/v1/admin/verify', {
+        headers: { 'X-Admin-Token': tok }
+      });
+      if (res.ok) {
+        try { sessionStorage.setItem('knoxyy_admin_token', tok); } catch (err) {}
+        setAdminToken(tok);
+        setAdminTokenInput('');
+        setShowAdminPrompt(false);
+      } else if (res.status === 429) {
+        setAdminError('Too many attempts. Please wait 60 seconds.');
+      } else {
+        setAdminError('Invalid admin token.');
+      }
+    } catch (err) {
+      setAdminError('Unable to reach server. Try again.');
+    } finally {
+      setIsVerifyingToken(false);
+    }
   };
 
   // Toast feedback
@@ -113,11 +137,21 @@ export default function App() {
   const fetchData = useCallback(async () => {
     try {
       setIsRefreshing(true);
-      const [licRes, metRes] = await Promise.all([
-        fetch('/api/v1/admin/list', { headers: getAdminHeaders() }),
-        fetch('/api/v1/metrics')
-      ]);
+      const tok = adminToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('knoxyy_admin_token') || '' : '');
+      const metRes = await fetch('/api/v1/metrics');
+      const metData = await metRes.json();
+      if (metData) {
+        setMetrics(metData);
+      }
+      if (!tok) {
+        setShowAdminPrompt(true);
+        return;
+      }
+      const licRes = await fetch('/api/v1/admin/list', { headers: getAdminHeaders() });
       if (licRes.status === 401 || licRes.status === 403) {
+        try { sessionStorage.removeItem('knoxyy_admin_token'); } catch (err) {}
+        setAdminToken('');
+        setLicenses([]);
         setShowAdminPrompt(true);
       } else {
         const licData = await licRes.json();
@@ -126,16 +160,12 @@ export default function App() {
           setShowAdminPrompt(false);
         }
       }
-      const metData = await metRes.json();
-      if (metData) {
-        setMetrics(metData);
-      }
     } catch (e) {
       console.error('Failed to fetch data:', e);
     } finally {
       setIsRefreshing(false);
     }
-  }, [getAdminHeaders]);
+  }, [adminToken, getAdminHeaders]);
 
   useEffect(() => {
     fetchData();
@@ -333,42 +363,43 @@ export default function App() {
         adminToken={adminToken}
       />
 
-      {/* Admin Token Gate (shown only when viewing admin consoles without valid token) */}
-      {showAdminPrompt && (currentView === 'emulator' || currentView === 'optimizer' || currentView === 'injector') && (
+      {/* Full-Site Admin Token Gate (asked immediately when website opens) */}
+      {showAdminPrompt && (
         <div style={{
-          position: 'fixed', inset: 0, zIndex: 2500, background: 'rgba(0,0,0,0.78)',
+          position: 'fixed', inset: 0, zIndex: 2500,
+          background: 'rgba(4,4,8,0.92)', backdropFilter: 'blur(10px)',
           display: 'flex', alignItems: 'center', justifyContent: 'center'
         }}>
           <form onSubmit={handleSaveAdminToken} style={{
-            background: '#0f1017', border: '1px solid rgba(239,68,68,0.5)',
-            borderRadius: '12px', padding: '24px', width: '380px', maxWidth: '92vw',
+            background: '#0f1017', border: '1px solid rgba(239,68,68,0.55)',
+            borderRadius: '14px', padding: '28px', width: '380px', maxWidth: '92vw',
+            boxShadow: '0 20px 60px rgba(0,0,0,0.75)',
             display: 'flex', flexDirection: 'column', gap: '12px'
           }}>
-            <h3 style={{ margin: 0, color: '#fff', fontSize: '16px' }}>Admin Token Required</h3>
-            <p style={{ margin: 0, color: '#94a3b8', fontSize: '12px' }}>
-              Enter your KNOXYY_ADMIN_TOKEN to unlock license management.
+            <h3 style={{ margin: 0, color: '#fff', fontSize: '18px', fontWeight: 700 }}>Knoxyy Admin Access</h3>
+            <p style={{ margin: 0, color: '#94a3b8', fontSize: '12.5px' }}>
+              Enter your admin token to unlock the Knoxyy Control Portal.
             </p>
             <input
               type="password"
               value={adminTokenInput}
-              onChange={(e) => setAdminTokenInput(e.target.value)}
-              placeholder="Paste admin token..."
+              onChange={(e) => { setAdminTokenInput(e.target.value); if (adminError) setAdminError(''); }}
+              placeholder="Enter admin token..."
               autoFocus
+              disabled={isVerifyingToken}
               style={{
-                background: '#181822', border: '1px solid #334155', color: '#fff',
-                padding: '10px 12px', borderRadius: '8px', fontSize: '13px'
+                background: '#181822', border: adminError ? '1px solid #ef4444' : '1px solid #334155',
+                color: '#fff', padding: '11px 13px', borderRadius: '8px', fontSize: '13.5px', outline: 'none'
               }}
             />
-            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-              <button type="button" onClick={() => setShowAdminPrompt(false)} style={{
-                background: '#1e293b', color: '#cbd5e1', border: 'none',
-                padding: '8px 14px', borderRadius: '8px', cursor: 'pointer'
-              }}>Cancel</button>
-              <button type="submit" style={{
-                background: '#dc2626', color: '#fff', border: 'none',
-                padding: '8px 16px', borderRadius: '8px', fontWeight: 600, cursor: 'pointer'
-              }}>Unlock</button>
-            </div>
+            {adminError && (
+              <div style={{ color: '#f87171', fontSize: '12px', fontWeight: 600 }}>{adminError}</div>
+            )}
+            <button type="submit" disabled={isVerifyingToken} style={{
+              background: isVerifyingToken ? '#7f1d1d' : '#dc2626', color: '#fff', border: 'none',
+              padding: '10px 16px', borderRadius: '8px', fontWeight: 600, fontSize: '13.5px',
+              cursor: isVerifyingToken ? 'wait' : 'pointer', marginTop: '4px'
+            }}>{isVerifyingToken ? 'Verifying...' : 'Unlock Portal'}</button>
           </form>
         </div>
       )}
