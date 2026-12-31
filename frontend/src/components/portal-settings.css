@@ -1,0 +1,83 @@
+.chip {
+  display: block;
+  color: var(--tone, var(--accent));
+  overflow: visible;
+  filter: drop-shadow(0 5px 7px color-mix(in srgb, currentColor calc(var(--intensity, .32) * 100%), transparent));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chip .chip-stack, .chip .chip-top {
+    animation: chip-lift var(--speed, 4s) ease-in-out infinite;
+    animation-play-state: var(--motion, running);
+  }
+
+  .chip .chip-top { --lift: -1.5px; }
+}
+
+@keyframes chip-lift {
+  50% { transform: translateY(var(--lift, -2px)); }
+}
+
+.preferences {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  accent-color: var(--accent);
+}
+
+.preferences > .panel { padding: 26px; }
+
+.preference-header, .preference-row, .preference-swatches, .preference-glow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.preference-header, .preference-row {
+  justify-content: space-between;
+  min-height: 64px;
+}
+
+.preference-header { margin-bottom: 10px; }
+.preference-header h2 { margin: 0; font-size: 20px; letter-spacing: -.5px; }
+.preference-header .chip { width: 82px; }
+
+.preference-row {
+  flex-wrap: wrap;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.preference-row select { width: auto; min-width: 116px; max-width: 100%; }
+.preference-row select:disabled { opacity: .55; }
+.preference-row input { cursor: pointer; margin: 0; }
+.preference-row input[type="checkbox"] { width: 18px; height: 18px; }
+.preference-glow { color: var(--soft); font-variant-numeric: tabular-nums; }
+.preference-glow span { min-width: 4ch; text-align: right; }
+.preference-glow input { width: 124px; }
+.preference-swatches { flex-wrap: wrap; gap: 9px; }
+
+.preference-swatches button {
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+}
+
+.preference-swatches button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px currentColor; }
+.preference-swatches button:focus-visible { outline: 2px solid currentColor; outline-offset: 6px; }
+.preference-swatches button:hover { transform: scale(1.1); }
+.preference-swatches button:active { transform: scale(.96); }
+.preference-footer { color: var(--soft); font-size: 13px; }
+
+@media (max-width: 850px) {
+  .preferences { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 480px) {
+  .preferences > .panel { padding: 18px; }
+  .preference-swatches { gap: 8px; }
+}

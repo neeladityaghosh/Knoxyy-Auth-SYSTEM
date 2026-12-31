@@ -1,341 +1,157 @@
-﻿import { playSound } from '../utils/audio';
-import React, { useState, useEffect } from 'react';
-import { X, Check, Key, Shield, Sparkles, Copy } from 'lucide-react';
+﻿import { useEffect, useRef, useState } from 'react';
+import { Copy, X } from 'lucide-react';
+import { playSound } from '../utils/audio';
+import './portal-forms.css';
 
-export default function LicenseModal({
-  isOpen,
-  onClose,
-  initialProductOrTier = 'emulator',
-  initialDays = 30,
-  initialPack = '',
-  onCreated,
-  showToast,
-  adminToken = ''
-}) {
-  const [product, setProduct] = useState('emulator');
-  const [username, setUsername] = useState('KnoxyyVIP');
-  const [days, setDays] = useState('30');
-  const [createdKey, setCreatedKey] = useState('');
-  const [createdProduct, setCreatedProduct] = useState('');
+const PRODUCTS = {
+  emulator: 'Emulator',
+  optimizer: 'Optimizer (includes Sensi)',
+  all: 'VIP Both',
+};
+const DURATIONS = [7, 30, 90, 365, -1];
+
+function resolveProduct(tier) {
+  if (/^(all|vip|(?:full )?bundle)/i.test(tier)) return 'all';
+  if (/opti|sensi|bat|debloat|reg|tweak/i.test(tier)) return 'optimizer';
+  return 'emulator';
+}
+
+function durationLabel(days) {
+  return days === -1 ? 'Lifetime' : `${days} days`;
+}
+
+export default function LicenseModal({ isOpen, ...props }) {
+  return isOpen ? <LicenseDialog {...props} /> : null;
+}
+
+function LicenseDialog({ onClose, initialProductOrTier, initialDays, onCreated, showToast, adminToken }) {
+  const dialog = useRef(null);
+  const [username, setUsername] = useState('');
+  const [product, setProduct] = useState(() => resolveProduct(initialProductOrTier));
+  const [days, setDays] = useState(() => DURATIONS.includes(Number(initialDays)) ? Number(initialDays) : 30);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [createdKey, setCreatedKey] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
 
   useEffect(() => {
-    if (!isOpen) return;
+    const node = dialog.current;
+    node.showModal();
+    node.querySelector('input').focus();
+    return () => node.close();
+  }, []);
 
-    // Determine initial product
-    const pt = (initialProductOrTier || 'emulator').toLowerCase();
-    if (pt === 'optimizer' || pt.includes('opti') || pt.includes('sensi') || pt.includes('bat') || pt.includes('debloat') || pt.includes('reg') || pt.includes('tweak')) {
-      setProduct('optimizer');
-    } else if (pt === 'all' || pt.includes('bundle') || pt.includes('vip')) {
-      setProduct('all');
-    } else {
-      setProduct('emulator');
-    }
-
-    if (initialDays !== undefined && initialDays !== null) {
-      setDays(String(initialDays));
-    }
-    setCreatedKey('');
-    setCreatedProduct('');
-  }, [isOpen, initialProductOrTier, initialDays, initialPack]);
-
-  if (!isOpen) return null;
-
-  const handleProductChange = (newProd) => {
-    setProduct(newProd);
-  };
-
-
-  async function handleSubmit(e) {
-    e.preventDefault();
-    setIsSubmitting(true);
+  async function copyKey(key) {
+    let message;
     try {
-      const tok = adminToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('knoxyy_admin_token') || '' : '');
-      const hdrs = tok ? { 'Content-Type': 'application/json', 'X-Admin-Token': tok } : { 'Content-Type': 'application/json' };
-      const res = await fetch('/api/v1/admin/create_key', {
+      await navigator.clipboard.writeText(key);
+      message = 'Key copied to clipboard.';
+    } catch {
+      message = 'Could not copy automatically. Select the key and copy it manually.';
+    }
+    setCopyStatus(message);
+    showToast?.(message);
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (isSubmitting || !username.trim() || createdKey) return;
+    setIsSubmitting(true);
+    setError('');
+    let data;
+    try {
+      const token = adminToken || sessionStorage.getItem('knoxyy_admin_token');
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['X-Admin-Token'] = token;
+      const response = await fetch('/api/v1/admin/create_key', {
         method: 'POST',
-        headers: hdrs,
-        body: JSON.stringify({
-          product: product,
-          username: username.trim() || 'User',
-          days: parseInt(days)
-        })
+        headers,
+        body: JSON.stringify({ username: username.trim(), product, days }),
+        signal: AbortSignal.timeout(30000),
       });
-      const data = await res.json();
-      if (data.success) {
-        playSound('activate');
-        setCreatedKey(data.key);
-        setCreatedProduct(data.product || product);
-        navigator.clipboard.writeText(data.key);
-        showToast(`Key generated & copied to clipboard: ${data.key}`);
-        if (onCreated) onCreated();
-      } else {
+      data = await response.json();
+      if (!response.ok || !data?.success || typeof data.key !== 'string' || !data.key) {
         playSound('error');
-        showToast(data.error || 'Failed to generate key');
+        setError(typeof data?.error === 'string' ? data.error : 'Could not generate a license key.');
+        return;
       }
-    } catch (err) {
-      showToast('Error communicating with server');
+    } catch {
+      playSound('error');
+      setError('Could not confirm key creation. Check the license list before retrying.');
+      return;
     } finally {
       setIsSubmitting(false);
     }
+
+    playSound('activate');
+    setCreatedKey(data.key);
+    copyKey(data.key);
+    onCreated?.();
   }
 
-  const copyKey = () => {
-    if (createdKey) {
-      playSound('click');
-      navigator.clipboard.writeText(createdKey);
-      showToast('Key copied to clipboard!');
-    }
-  };
-
   return (
-    <div style={{
-      position: 'fixed',
-      inset: 0,
-      background: 'rgba(0, 0, 0, 0.82)',
-      backdropFilter: 'blur(12px)',
-      zIndex: 2000,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: '20px'
-    }}>
-      <div style={{
-        background: '#14151e',
-        border: '1px solid rgba(255, 255, 255, 0.12)',
-        borderRadius: '24px',
-        width: '100%',
-        maxWidth: '480px',
-        padding: '30px',
-        boxShadow: '0 24px 70px rgba(0, 0, 0, 0.85)',
-        position: 'relative'
-      }}>
-        {/* Close Button */}
-        <button
-          onClick={onClose}
-          style={{
-            position: 'absolute',
-            top: '22px',
-            right: '22px',
-            background: 'rgba(255, 255, 255, 0.05)',
-            border: 'none',
-            borderRadius: '50%',
-            width: '32px',
-            height: '32px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#94a3b8',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease'
-          }}
-          onMouseEnter={(e) => { e.currentTarget.style.color = '#ffffff'; e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)'; }}
-          onMouseLeave={(e) => { e.currentTarget.style.color = '#94a3b8'; e.currentTarget.style.background = 'rgba(255, 255, 255, 0.05)'; }}
-        >
-          <X size={17} />
-        </button>
-
-        {/* Modal Title */}
-        <div style={{ marginBottom: '22px' }}>
-          <h3 style={{ fontSize: '20px', fontWeight: 800, color: '#ffffff', letterSpacing: '-0.3px', marginBottom: '4px' }}>
-            Generate License Key
-          </h3>
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            Create hardware-locked, real-time verified license keys.
-          </p>
+    <dialog
+      className="license-dialog"
+      ref={dialog}
+      aria-labelledby="license-title"
+      onCancel={event => {
+        event.preventDefault();
+        if (!isSubmitting) onClose();
+      }}
+      onClick={event => {
+        if (event.target === event.currentTarget && !isSubmitting) onClose();
+      }}
+    >
+      <div className="license-content">
+        <div className="license-header">
+          <h2 id="license-title">{createdKey ? 'License created' : 'New license'}</h2>
+          <button className="icon" type="button" aria-label="Close" onClick={onClose} disabled={isSubmitting}>
+            <X size={18} aria-hidden="true" />
+          </button>
         </div>
-
-        <form onSubmit={handleSubmit}>
-          {/* 1. Software Suite Selection */}
-          <div style={{ marginBottom: '16px' }}>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '8px' }}>
-              Software Suite Target
-            </label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => handleProductChange('emulator')}
-                style={{
-                  background: product === 'emulator' ? 'rgba(245, 158, 11, 0.18)' : 'rgba(255, 255, 255, 0.03)',
-                  border: product === 'emulator' ? '1px solid #f59e0b' : '1px solid var(--border-subtle)',
-                  color: product === 'emulator' ? '#fbbf24' : 'var(--text-muted)',
-                  padding: '9px 6px',
-                  borderRadius: '10px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                🎮 Emulator
-              </button>
-              <button
-                type="button"
-                onClick={() => handleProductChange('optimizer')}
-                style={{
-                  background: product === 'optimizer' ? 'rgba(56, 189, 248, 0.18)' : 'rgba(255, 255, 255, 0.03)',
-                  border: product === 'optimizer' ? '1px solid #38bdf8' : '1px solid var(--border-subtle)',
-                  color: product === 'optimizer' ? '#38bdf8' : 'var(--text-muted)',
-                  padding: '9px 6px',
-                  borderRadius: '10px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                ⚡ Optimizer
-              </button>
-              <button
-                type="button"
-                onClick={() => handleProductChange('all')}
-                style={{
-                  background: product === 'all' ? 'linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(168, 85, 247, 0.2))' : 'rgba(255, 255, 255, 0.03)',
-                  border: product === 'all' ? '1px solid #c084fc' : '1px solid var(--border-subtle)',
-                  color: product === 'all' ? '#e2b3ff' : 'var(--text-muted)',
-                  padding: '9px 6px',
-                  borderRadius: '10px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                🌟 VIP Both
+        {createdKey ? (
+          <div className="license-result">
+            <p>{username.trim()} · {PRODUCTS[product]} · {durationLabel(days)}</p>
+            <label>License key<input readOnly value={createdKey} onFocus={event => event.target.select()} /></label>
+            <p className="soft" role="status">{copyStatus}</p>
+            <div className="license-actions">
+              <button className="secondary" type="button" onClick={onClose}>Done</button>
+              <button className="primary" type="button" onClick={() => { playSound('click'); copyKey(createdKey); }}>
+                <Copy size={15} aria-hidden="true" /> Copy key
               </button>
             </div>
           </div>
-
-
-          {/* 2. Target Username */}
-          <div style={{ marginBottom: '16px' }}>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '8px' }}>
-              Target Client / Username
+        ) : (
+          <form onSubmit={handleSubmit} aria-busy={isSubmitting}>
+            <label>
+              Username
+              <input
+                name="username" autoComplete="off" placeholder="Enter username" maxLength={64}
+                required value={username} onChange={event => setUsername(event.target.value)} disabled={isSubmitting}
+              />
             </label>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. KnoxyyGamer"
-              style={{
-                width: '100%',
-                background: '#0b0c10',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: '10px',
-                padding: '10px 14px',
-                color: '#ffffff',
-                fontSize: '13.5px',
-                outline: 'none'
-              }}
-            />
-          </div>
-
-          {/* 3. Validity Duration */}
-          <div style={{ marginBottom: '22px' }}>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '8px' }}>
-              Validity Duration
+            <label>
+              Product
+              <select name="product" value={product} onChange={event => setProduct(event.target.value)} disabled={isSubmitting}>
+                {Object.entries(PRODUCTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
             </label>
-            <select
-              value={days}
-              onChange={(e) => setDays(e.target.value)}
-              style={{
-                width: '100%',
-                background: '#0b0c10',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: '10px',
-                padding: '10px 14px',
-                color: '#ffffff',
-                fontSize: '13.5px',
-                outline: 'none'
-              }}
-            >
-              <option value="-1">♾️ Lifetime (Permanent / Never Expire)</option>
-              <option value="30">30 Days (Standard Month)</option>
-              <option value="7">7 Days (Starter Trial)</option>
-              <option value="90">90 Days (Quarterly Season)</option>
-              <option value="365">365 Days (1 Full Year)</option>
-            </select>
-          </div>
-
-          {/* Created Key Banner */}
-          {createdKey && (
-            <div style={{
-              background: 'rgba(16, 185, 129, 0.12)',
-              border: '1px solid #10b981',
-              padding: '14px',
-              borderRadius: '12px',
-              marginBottom: '20px',
-              textAlign: 'center'
-            }}>
-              <div style={{ fontSize: '11.5px', color: '#6ee7b7', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '6px' }}>
-                ✓ License Key Generated &amp; Copied!
-              </div>
-              <div
-                onClick={copyKey}
-                title="Click to copy key"
-                style={{
-                  fontFamily: 'monospace',
-                  fontSize: '14.5px',
-                  fontWeight: 800,
-                  color: createdProduct === 'optimizer' ? '#38bdf8' : (createdProduct === 'all' ? '#fbbf24' : '#fbbf24'),
-                  letterSpacing: '0.5px',
-                  padding: '8px 12px',
-                  background: 'rgba(0, 0, 0, 0.35)',
-                  borderRadius: '8px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer'
-                }}
-              >
-                <span>{createdKey}</span>
-                <Copy size={14} />
-              </div>
-              <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '6px' }}>
-                Valid for: <strong>{createdProduct === 'optimizer' ? 'Knoxyy Optimizer' : (createdProduct === 'all' ? 'All Suites (VIP)' : 'Knoxyy Emulator')}</strong> ({days === '-1' ? 'Lifetime' : `${days} Days`})
-              </div>
+            <label>
+              Duration
+              <select name="days" value={days} onChange={event => setDays(Number(event.target.value))} disabled={isSubmitting}>
+                {DURATIONS.map(value => <option key={value} value={value}>{durationLabel(value)}</option>)}
+              </select>
+            </label>
+            {error && <p className="license-error" role="alert">{error}</p>}
+            <div className="license-actions">
+              <button className="secondary" type="button" onClick={onClose} disabled={isSubmitting}>Cancel</button>
+              <button className="primary" type="submit" disabled={isSubmitting || !username.trim()}>
+                {isSubmitting ? 'Generating…' : 'Generate key'}
+              </button>
             </div>
-          )}
-
-          {/* Modal Footer */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-            <button
-              type="button"
-              onClick={onClose}
-              style={{
-                background: 'rgba(255, 255, 255, 0.05)',
-                color: '#cbd5e1',
-                border: '1px solid var(--border-subtle)',
-                padding: '10px 18px',
-                borderRadius: '10px',
-                fontSize: '13px',
-                fontWeight: 600,
-                cursor: 'pointer'
-              }}
-            >
-              Close
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              style={{
-                background: product === 'optimizer' ? '#38bdf8' : (product === 'all' ? '#a855f7' : '#ffffff'),
-                color: '#0b0c10',
-                border: 'none',
-                padding: '10px 22px',
-                borderRadius: '10px',
-                fontSize: '13px',
-                fontWeight: 800,
-                cursor: isSubmitting ? 'wait' : 'pointer',
-                opacity: isSubmitting ? 0.6 : 1,
-                boxShadow: '0 4px 14px rgba(255, 255, 255, 0.2)'
-              }}
-            >
-              {isSubmitting ? 'Generating...' : '⚡ Generate Key'}
-            </button>
-          </div>
-        </form>
+          </form>
+        )}
       </div>
-    </div>
+    </dialog>
   );
 }
