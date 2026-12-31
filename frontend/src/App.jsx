@@ -1,450 +1,201 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import Sidebar from './components/Sidebar';
-import TopHeader from './components/TopHeader';
-import LandingView from './components/LandingView';
-import EmulatorDashboardView from './components/EmulatorDashboardView';
-import OptimizerDashboardView from './components/OptimizerDashboardView';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Plus, RotateCw, Settings, Volume2, VolumeX, Lock } from 'lucide-react';
+import Access from './components/Access';
+import { Brand } from './components/Brand';
+import LicenseView, { HubLinks } from './components/LicenseView';
+import { Dialog, LicenseModal, ManageModal } from './components/Dialogs';
 import PricingView from './components/PricingView';
 import SettingsView from './components/SettingsView';
-import LicenseModal from './components/LicenseModal';
-import DashboardSelectorModal from './components/DashboardSelectorModal';
-import InjectorDashboardView from './components/InjectorDashboardView';
-import FluidCanvas from './components/FluidCanvas';
+import { products } from './licenses';
+import { isAudioEnabled, toggleAudio, playSound } from './utils/audio';
 
-const DEFAULT_SETTINGS = {
-  accentColor: '#ef4444',
-  accentGlow: 'rgba(239, 68, 68, 0.45)',
-  shardsEnabled: true,
-  shardsOpacity: 0.32,
-  shardsSpeed: 1.0,
-  density: 'comfortable',
-  defaultHub: 'ask'
+const defaults = {
+  accentColor: '#ef4444', shardsEnabled: true, shardsOpacity: .32,
+  shardsSpeed: 1, density: 'comfortable', defaultHub: 'ask'
+};
+const pages = { overview:'Overview', ...products, pricing:'Store', settings:'Settings' };
+const settingsKey = 'knoxyy_portal_settings';
+const sessionKey = 'knoxyy_admin_token';
+const readSettings = () => {
+  try { return { ...defaults, ...JSON.parse(localStorage.getItem(settingsKey)) }; }
+  catch { return defaults; }
 };
 
+function route() {
+  const path = window.location.pathname.toLowerCase().replaceAll('/', '');
+  return Object.hasOwn(pages, path) || path === 'dashboard' ? path : 'overview';
+}
+
 export default function App() {
-  // Load settings from localStorage
-  const [settings, setSettings] = useState(() => {
-    try {
-      const saved = localStorage.getItem('knoxyy_portal_settings');
-      if (saved) return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
-    } catch (e) {
-      // fallback
-    }
-    return DEFAULT_SETTINGS;
+  const [settings, setSettings] = useState(readSettings);
+  const [token, setToken] = useState(() => {
+    try { return sessionStorage.getItem(sessionKey) || ''; } catch { return ''; }
   });
+  const [expired, setExpired] = useState(false);
+  const changeSession = useCallback((next, expired = false) => {
+    try {
+      if (next) sessionStorage.setItem(sessionKey, next);
+      else sessionStorage.removeItem(sessionKey);
+    } catch { /* Keep the session in memory when storage is unavailable. */ }
+    setExpired(expired);
+    setToken(next);
+  }, []);
+  function update(changes) {
+    const next = changes ? { ...settings, ...changes } : defaults;
+    setSettings(next);
+    try { localStorage.setItem(settingsKey, JSON.stringify(next)); } catch { /* Optional storage */ }
+  }
 
-  // Apply accent color to document root
+  return <div className={settings.density} style={{
+    '--accent': settings.accentColor, '--intensity':settings.shardsOpacity,
+    '--motion':settings.shardsEnabled ? 'running' : 'paused',
+    '--speed':(4 / settings.shardsSpeed)+'s'
+  }}>
+    {token ? <Portal token={token} changeSession={changeSession} settings={settings} update={update}/>
+      : <Access onUnlock={changeSession} expired={expired}/>}
+  </div>;
+}
+
+function Portal({ token, changeSession, settings, update }) {
+  const [view, setView] = useState(route);
+  const [modal, setModal] = useState(null);
+  const [licenses, setLicenses] = useState(null);
+  const [synced, setSynced] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [audio, setAudio] = useState(isAudioEnabled);
+  const [toast, setToast] = useState('');
+  const toastTimer = useRef();
+  const request = useRef();
+  const headers = { 'X-Admin-Token':token };
+  const hub = Object.hasOwn(products, view);
+  const chooser = view === 'dashboard';
+  const screen = chooser ? 'overview' : view;
+
+  function navigate(next, replace = false) {
+    const path = next === 'overview' ? '/' : '/'+next;
+    if (window.location.pathname !== path) window.history[replace ? 'replaceState' : 'pushState'](null, '', path);
+    setView(next);
+    setModal(null);
+    window.scrollTo(0,0);
+    if (!replace) playSound('click');
+  }
+
   useEffect(() => {
-    if (settings.accentColor) {
-      document.documentElement.style.setProperty('--purple-primary', settings.accentColor);
-    }
-    if (settings.accentGlow) {
-      document.documentElement.style.setProperty('--border-glow-purple', settings.accentGlow);
-    }
-  }, [settings.accentColor, settings.accentGlow]);
+    if (chooser && Object.hasOwn(products, settings.defaultHub)) navigate(settings.defaultHub, true);
+    document.title = pages[screen]+' · Knoxyy';
+  }, [view, settings.defaultHub]);
 
-  const updateSettings = (newVals) => {
-    setSettings((prev) => {
-      const updated = { ...prev, ...newVals };
-      try {
-        localStorage.setItem('knoxyy_portal_settings', JSON.stringify(updated));
-      } catch (e) {}
-      return updated;
-    });
-  };
-
-  const resetSettings = () => {
-    setSettings(DEFAULT_SETTINGS);
-    try {
-      localStorage.removeItem('knoxyy_portal_settings');
-    } catch (e) {}
-    document.documentElement.style.setProperty('--purple-primary', DEFAULT_SETTINGS.accentColor);
-    document.documentElement.style.setProperty('--border-glow-purple', DEFAULT_SETTINGS.accentGlow);
-  };
-
-  // Determine current view from pathname
-  const [currentView, setView] = useState(() => {
-    const p = window.location.pathname.replace('/', '').toLowerCase();
-    if (p === 'pricing') return 'pricing';
-    if (p === 'emulator') return 'emulator';
-    if (p === 'optimizer') return 'optimizer';
-    if (p === 'injector') return 'injector';
-    if (p === 'settings') return 'settings';
-    if (p === 'dashboard') return 'dashboard_pending';
-    return 'landing';
-  });
-
-  const [isSelectorOpen, setIsSelectorOpen] = useState(false);
-  const [licenses, setLicenses] = useState([]);
-  const [metrics, setMetrics] = useState(null);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [modalState, setModalState] = useState({ isOpen: false, tier: 'Pro', days: 30 });
-  const [toasts, setToasts] = useState([]);
-  const [adminToken, setAdminToken] = useState(() => {
-    try { return sessionStorage.getItem('knoxyy_admin_token') || ''; } catch (e) { return ''; }
-  });
-  const [showAdminPrompt, setShowAdminPrompt] = useState(() => {
-    try { return !(sessionStorage.getItem('knoxyy_admin_token') || '').trim(); } catch (e) { return true; }
-  });
-  const [adminTokenInput, setAdminTokenInput] = useState('');
-  const [adminError, setAdminError] = useState('');
-  const [isVerifyingToken, setIsVerifyingToken] = useState(false);
-
-  const getAdminHeaders = useCallback((extra = {}) => {
-    const tok = adminToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('knoxyy_admin_token') || '' : '');
-    return tok ? { ...extra, 'X-Admin-Token': tok } : { ...extra };
-  }, [adminToken]);
-
-  const handleSaveAdminToken = async (e) => {
-    e.preventDefault();
-    const tok = adminTokenInput.trim();
-    if (!tok) {
-      setAdminError('Please enter your admin token.');
-      return;
-    }
-    setIsVerifyingToken(true);
-    setAdminError('');
-    try {
-      const res = await fetch('/api/v1/admin/verify', {
-        headers: { 'X-Admin-Token': tok }
-      });
-      if (res.ok) {
-        try { sessionStorage.setItem('knoxyy_admin_token', tok); } catch (err) {}
-        setAdminToken(tok);
-        setAdminTokenInput('');
-        setShowAdminPrompt(false);
-      } else if (res.status === 429) {
-        setAdminError('Too many attempts. Please wait 60 seconds.');
-      } else {
-        setAdminError('Invalid admin token.');
-      }
-    } catch (err) {
-      setAdminError('Unable to reach server. Try again.');
-    } finally {
-      setIsVerifyingToken(false);
-    }
-  };
-
-  // Toast feedback
-  const showToast = useCallback((message) => {
-    const id = Date.now() + Math.random();
-    setToasts(prev => [...prev, { id, message }]);
-    setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-    }, 3200);
+  useEffect(() => {
+    function back() { setView(route()); setModal(null); }
+    window.addEventListener('popstate', back);
+    return () => { window.removeEventListener('popstate', back); clearTimeout(toastTimer.current); };
   }, []);
 
-  // Fetch licenses and real metrics from backend API
-  const fetchData = useCallback(async () => {
+  function notify(message) {
+    setToast(message);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 3100);
+  }
+
+  async function copy(key) {
+    try { await navigator.clipboard.writeText(key); notify('Key copied'); }
+    catch { notify('Clipboard unavailable. Select the key to copy it.'); }
+  }
+
+  const refresh = useCallback(async (force = false) => {
+    if (request.current && !force) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setRefreshing(true);
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      setIsRefreshing(true);
-      const tok = adminToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('knoxyy_admin_token') || '' : '');
-      const metRes = await fetch('/api/v1/metrics');
-      const metData = await metRes.json();
-      if (metData) {
-        setMetrics(metData);
-      }
-      if (!tok) {
-        setShowAdminPrompt(true);
-        return;
-      }
-      const licRes = await fetch('/api/v1/admin/list', { headers: getAdminHeaders() });
-      if (licRes.status === 401 || licRes.status === 403) {
-        try { sessionStorage.removeItem('knoxyy_admin_token'); } catch (err) {}
-        setAdminToken('');
-        setLicenses([]);
-        setShowAdminPrompt(true);
-      } else {
-        const licData = await licRes.json();
-        if (licData && licData.licenses) {
-          setLicenses(licData.licenses);
-          setShowAdminPrompt(false);
-        }
-      }
-    } catch (e) {
-      console.error('Failed to fetch data:', e);
+      const res = await fetch('/api/v1/admin/list', { headers: { 'X-Admin-Token':token }, signal:controller.signal });
+      if (controller.signal.aborted) return;
+      if ([401,403].includes(res.status)) return changeSession('', true);
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      if (!Array.isArray(data.licenses)) throw new Error();
+      if (controller.signal.aborted) return;
+      setLicenses(data.licenses);
+      setSynced(Date.now());
+      setFailed(false);
+    } catch {
+      if (request.current === controller) setFailed(true);
     } finally {
-      setIsRefreshing(false);
+      clearTimeout(timeout);
+      if (request.current === controller) {
+        request.current = null;
+        setRefreshing(false);
+      }
     }
-  }, [adminToken, getAdminHeaders]);
+  }, [token, changeSession]);
 
   useEffect(() => {
-    fetchData();
-    const timer = setInterval(fetchData, 5000);
-    return () => clearInterval(timer);
-  }, [fetchData]);
-
-  // Navigate view
-  const handleSetView = (view) => {
-    if (view === 'dashboard' || view === 'dashboard_pending') {
-      if (settings.defaultHub === 'emulator') {
-        setView('emulator');
-        window.history.pushState(null, '', '/emulator');
-      } else if (settings.defaultHub === 'optimizer') {
-        setView('optimizer');
-        window.history.pushState(null, '', '/optimizer');
-      } else {
-        setIsSelectorOpen(true);
-      }
-      return;
-    }
-
-    setView(view);
-    const urlPath = view === 'landing' ? '/' : `/${view}`;
-    window.history.pushState(null, '', urlPath);
-  };
-
-  // Popstate listener
-  useEffect(() => {
-    const handlePopState = () => {
-      const p = window.location.pathname.replace('/', '').toLowerCase();
-      if (p === 'pricing') setView('pricing');
-      else if (p === 'emulator') setView('emulator');
-      else if (p === 'optimizer') setView('optimizer');
-      else if (p === 'injector') setView('injector');
-      else if (p === 'settings') setView('settings');
-      else if (p === 'dashboard') {
-        setIsSelectorOpen(true);
-      } else {
-        setView('landing');
-      }
+    refresh();
+    const timer = setInterval(() => refresh(), 5000);
+    return () => {
+      clearInterval(timer);
+      request.current?.abort();
+      request.current = null;
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [refresh]);
 
-  // Check if first-time dashboard was opened directly on /dashboard
-  useEffect(() => {
-    if (currentView === 'dashboard_pending') {
-      setIsSelectorOpen(true);
-      setView('emulator'); // default background view
+  async function post(path, payload) {
+    const res = await fetch('/api/v1/admin/'+path, {
+      method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body:JSON.stringify(payload)
+    });
+    if ([401,403].includes(res.status)) {
+      changeSession('', true);
+      throw new Error('Session expired');
     }
-  }, [currentView]);
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || 'Request failed. Try again.');
+    refresh(true);
+    return data;
+  }
 
-  const handleSelectHub = (hub) => {
-    setIsSelectorOpen(false);
-    handleSetView(hub);
-  };
+  const close = () => setModal(null);
+  const create = (product = hub ? view : 'emulator', days = 30, pack = '') => setModal({ product, days, pack });
+  const toggle = () => setAudio(toggleAudio());
+  const common = { close, post, copy, notify, toast };
 
-  // Action execution (kick, ban, unban, reset_hwid, delete)
-  const handleAction = async (action, key) => {
-    const actionLabel = action === 'delete' ? 'DELETE' : action.replace('_', ' ').toUpperCase();
-    const promptText = action === 'delete'
-      ? `Are you sure you want to permanently DELETE license: ${key}?`
-      : `Confirm ${actionLabel} on license: ${key}?`;
-
-    if (window.confirm(promptText)) {
-      try {
-        const res = await fetch('/api/v1/admin/action', {
-          method: 'POST',
-          headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ action, key })
-        });
-        if (res.status === 401 || res.status === 403) {
-          setShowAdminPrompt(true);
-          showToast('Admin token required');
-          return;
-        }
-        const data = await res.json();
-        if (data.success) {
-          showToast(`Action ${actionLabel} executed successfully`);
-          fetchData();
-        } else {
-          showToast(data.error || `Failed to execute ${actionLabel}`);
-        }
-      } catch (err) {
-        showToast('Server communication error');
-      }
-    }
-  };
-
-  const openCreateModal = (productOrTier = 'emulator', days = 30, pack = '') => {
-    setModalState({ isOpen: true, productOrTier, days, pack });
-  };
-
-  return (
-    <div className="app-container">
-      {/* Animated Fluid Liquid Ruby Backdrop + Interactive Particle Canvas */}
-      <div className="fluid-bg-wrap" aria-hidden="true">
-        <div className="fluid-bg-layer" />
-        <div className="fluid-bg-scrim" />
-      </div>
-      <FluidCanvas />
-
-      {/* Main Container — Fluid Glass Top Pill Layout */}
-      <main className="main-content">
-        <div className="content-inner">
-          <TopHeader
-            currentView={currentView}
-            setView={handleSetView}
-            onOpenCreate={openCreateModal}
-            onRefresh={fetchData}
-            isRefreshing={isRefreshing}
-          />
-
-          {/* Views */}
-          {currentView === 'landing' && (
-            <LandingView
-              licenses={licenses}
-              onNavigateToEmulator={() => handleSetView('emulator')}
-              onNavigateToOptimizer={() => handleSetView('optimizer')}
-              onNavigateToInjector={() => handleSetView('injector')}
-              onAction={handleAction}
-              metrics={metrics}
-            />
-          )}
-
-          {currentView === 'emulator' && (
-            <EmulatorDashboardView
-              licenses={licenses}
-              onOpenCreate={openCreateModal}
-              onAction={handleAction}
-              metrics={metrics}
-              density={settings.density}
-            />
-          )}
-
-          {currentView === 'optimizer' && (
-            <OptimizerDashboardView
-              licenses={licenses}
-              onOpenCreate={openCreateModal}
-              onAction={handleAction}
-              metrics={metrics}
-              showToast={showToast}
-              density={settings.density}
-            />
-          )}
-
-          {currentView === 'injector' && (
-            <InjectorDashboardView
-              licenses={licenses}
-              onOpenCreate={openCreateModal}
-              onAction={handleAction}
-              metrics={metrics}
-              density={settings.density}
-            />
-          )}
-
-          {currentView === 'pricing' && (
-            <PricingView
-              onOpenCreate={openCreateModal}
-            />
-          )}
-
-          {currentView === 'settings' && (
-            <SettingsView
-              settings={settings}
-              onUpdateSettings={updateSettings}
-              onResetSettings={resetSettings}
-              showToast={showToast}
-            />
-          )}
+  return <>
+    <header className="top">
+      <div className="frame">
+        <button aria-label="Knoxyy overview" onClick={() => navigate('overview')}><Brand/></button>
+        <nav aria-label="Portal">
+          {Object.entries(pages).filter(([id]) => id !== 'settings').map(([id,name]) =>
+            <button key={id} aria-current={screen === id ? 'page' : undefined} onClick={() => navigate(id)}>{name}</button>)}
+        </nav>
+        <div className="utilities">
+          <button className="icon" aria-label="Sound" aria-pressed={audio} title="Sound" onClick={toggle}>{audio ? <Volume2/> : <VolumeX/>}</button>
+          <button className="icon" aria-label="Settings" title="Settings" aria-current={view === 'settings' ? 'page' : undefined} onClick={() => navigate('settings')}><Settings/></button>
+          <button className="secondary" onClick={() => changeSession('')}><Lock size={14}/>Sign out</button>
         </div>
-      </main>
-
-      {/* Hub Chooser Modal (Prompts to select between Knoxyy Emulator and Knoxyy Optimizer) */}
-      <DashboardSelectorModal
-        isOpen={isSelectorOpen}
-        onClose={() => setIsSelectorOpen(false)}
-        onSelectHub={handleSelectHub}
-        accentColor={settings.accentColor}
-      />
-
-      {/* License Modal */}
-      <LicenseModal
-        isOpen={modalState.isOpen}
-        onClose={() => setModalState(prev => ({ ...prev, isOpen: false }))}
-        initialProductOrTier={modalState.productOrTier}
-        initialDays={modalState.days}
-        initialPack={modalState.pack}
-        onCreated={fetchData}
-        showToast={showToast}
-        adminToken={adminToken}
-      />
-
-      {/* Full-Site Liquid Glass Admin Token Gate (+20% blur -> 24px) */}
-      {showAdminPrompt && (
-        <div className="glass-modal-backdrop">
-          <form
-            onSubmit={handleSaveAdminToken}
-            className="liquid-glass-strong glass-spotlight"
-            style={{
-              borderRadius: '28px', padding: '32px 30px', width: '400px', maxWidth: '94vw',
-              display: 'flex', flexDirection: 'column', gap: '14px'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-              <img src="/logo.png" alt="Knoxyy" className="gothic-crest-glow" style={{ width: '36px', height: '36px', objectFit: 'contain' }} />
-              <div>
-                <h3 style={{ margin: 0, color: '#fff', fontSize: '18px', fontWeight: 800, fontFamily: 'var(--font-display)' }}>Knoxyy Admin Access</h3>
-                <p style={{ margin: 0, color: 'rgba(226,232,240,0.68)', fontSize: '12px' }}>
-                  RSA-2048 Protected Control Portal
-                </p>
-              </div>
-            </div>
-            <input
-              type="password"
-              value={adminTokenInput}
-              onChange={(e) => { setAdminTokenInput(e.target.value); if (adminError) setAdminError(''); }}
-              placeholder="Enter admin token..."
-              autoFocus
-              disabled={isVerifyingToken}
-              style={{
-                background: 'rgba(0,0,0,0.34)',
-                border: adminError ? '1px solid rgba(244,63,94,0.85)' : '1px solid rgba(255,255,255,0.18)',
-                color: '#fff', padding: '12px 14px', borderRadius: '14px',
-                fontSize: '14px', outline: 'none',
-                boxShadow: 'inset 0 1px 4px rgba(0,0,0,0.45)'
-              }}
-            />
-            {adminError && (
-              <div style={{ color: '#fda4af', fontSize: '12px', fontWeight: 600 }}>{adminError}</div>
-            )}
-            <button
-              type="submit"
-              disabled={isVerifyingToken}
-              className="liquid-btn-primary"
-              style={{
-                padding: '11px 18px',
-                fontSize: '13.5px',
-                cursor: isVerifyingToken ? 'wait' : 'pointer',
-                marginTop: '2px'
-              }}
-            >
-              {isVerifyingToken ? 'Verifying...' : 'Unlock Portal'}
-            </button>
-          </form>
-        </div>
-      )}
-
-      {/* Toast Notifications */}
-      <div style={{
-        position: 'fixed',
-        bottom: '24px',
-        right: '24px',
-        zIndex: 2000,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '10px'
-      }}>
-        {toasts.map(t => (
-          <div
-            key={t.id}
-            style={{
-              background: '#171824',
-              border: '1px solid var(--border-medium)',
-              color: '#ffffff',
-              padding: '12px 20px',
-              borderRadius: 'var(--radius-md)',
-              fontSize: '13px',
-              fontWeight: 600,
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)'
-            }}
-          >
-            {t.message}
-          </div>
-        ))}
       </div>
-    </div>
-  );
+    </header>
+    <main className="frame workspace">
+      <div className="heading">
+        <div><span className="eyebrow">Knoxyy / {hub ? 'Dashboard' : 'Control portal'}</span><h1>{pages[screen]}</h1></div>
+        <div className="tools">
+          <small className={failed ? 'warning' : synced ? 'online' : ''}><i/>{failed ? 'Sync failed' : synced ? 'Synced '+new Date(synced).toLocaleTimeString() : 'Connecting…'}</small>
+          <button className="icon secondary" disabled={refreshing} title="Refresh" aria-label="Refresh" onClick={() => refresh()}><RotateCw/></button>
+          <button className="primary" onClick={() => create()}><Plus size={17}/>New license</button>
+        </div>
+      </div>
+      {failed && <p role="alert">Could not refresh licenses. {synced ? 'Showing the last synced data.' : 'Retrying automatically.'}</p>}
+      {view === 'pricing' ? <PricingView create={create}/>
+        : view === 'settings' ? <SettingsView settings={settings} update={update} audio={audio} toggle={toggle}
+          reset={() => { update(null); if (!audio) toggle(); notify('Defaults restored'); }}/>
+        : <LicenseView key={screen} view={screen} licenses={licenses} navigate={navigate} failed={failed}
+          now={synced || Date.now()} create={() => create()} manage={row => setModal({row})} copy={copy}/>}
+    </main>
+    {chooser && <Dialog title="Choose a dashboard" close={() => navigate('overview',true)}>
+      <HubLinks licenses={licenses} navigate={id => navigate(id,true)}/>
+    </Dialog>}
+    {modal && (modal.row ? <ManageModal row={modal.row} {...common}/> : <LicenseModal initial={modal} {...common}/>)}
+    {!modal && <div className="toast" role="status">{toast}</div>}
+  </>;
 }
