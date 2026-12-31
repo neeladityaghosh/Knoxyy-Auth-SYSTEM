@@ -825,7 +825,7 @@ class AuthHandler(BaseHTTPRequestHandler):
 
         if nonce and SECRETS["rsa_ready"]:
             masked_pk = ""
-            if req_product == "emulator" and key_prod in ("emulator", "all"):
+            if req_product in ("emulator", "optimizer") and key_prod in (req_product, "all"):
                 masked_pk = mask_payload_key(nonce, hwid, session_token)
             resp["payload_key"] = masked_pk
             canonical = (
