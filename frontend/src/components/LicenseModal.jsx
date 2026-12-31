@@ -13,7 +13,6 @@ export default function LicenseModal({
   adminToken = ''
 }) {
   const [product, setProduct] = useState('emulator');
-  const [pack, setPack] = useState('');
   const [username, setUsername] = useState('KnoxyyVIP');
   const [days, setDays] = useState('30');
   const [createdKey, setCreatedKey] = useState('');
@@ -36,9 +35,6 @@ export default function LicenseModal({
     if (initialDays !== undefined && initialDays !== null) {
       setDays(String(initialDays));
     }
-    if (initialPack) {
-      setPack(initialPack);
-    }
     setCreatedKey('');
     setCreatedProduct('');
   }, [isOpen, initialProductOrTier, initialDays, initialPack]);
@@ -49,21 +45,6 @@ export default function LicenseModal({
     setProduct(newProd);
   };
 
-  const handlePackChange = (selectedPack) => {
-    setPack(selectedPack);
-    if (!selectedPack) return;
-
-    // Automatically map pack to product
-    const p = selectedPack.toLowerCase();
-    if (p.includes('sensi') || p.includes('emulator')) {
-      setProduct('emulator');
-    } else if (p.includes('bundle') || p.includes('vip')) {
-      setProduct('all');
-      setDays('-1'); // Bundles default to Lifetime
-    } else {
-      setProduct('optimizer');
-    }
-  };
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -186,7 +167,7 @@ export default function LicenseModal({
                   transition: 'all 0.15s ease'
                 }}
               >
-                ðŸŽ® Emulator
+                🎮 Emulator
               </button>
               <button
                 type="button"
@@ -203,7 +184,7 @@ export default function LicenseModal({
                   transition: 'all 0.15s ease'
                 }}
               >
-                âš¡ Optimizer
+                ⚡ Optimizer
               </button>
               <button
                 type="button"
@@ -220,49 +201,13 @@ export default function LicenseModal({
                   transition: 'all 0.15s ease'
                 }}
               >
-                ðŸŒŸ VIP Both
+                🌟 VIP Both
               </button>
             </div>
           </div>
 
-          {/* 2. Optional Store Pack Tier */}
-          <div style={{ marginBottom: '16px' }}>
-            <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '8px' }}>
-              Knoxyy Store Pack (Optional Preset)
-            </label>
-            <select
-              value={pack}
-              onChange={(e) => handlePackChange(e.target.value)}
-              style={{
-                width: '100%',
-                background: '#0b0c10',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: '10px',
-                padding: '10px 14px',
-                color: '#ffffff',
-                fontSize: '13px',
-                outline: 'none'
-              }}
-            >
-              <option value="">-- Standard Suite Key --</option>
-              <optgroup label="Emulator Products">
-                <option value="05 Emulator - â‚¹1,499">05 Emulator - â‚¹1,499</option>
-                <option value="01 Sensitivity (Sensi) - â‚¹599">01 Sensitivity (Sensi) - â‚¹599</option>
-              </optgroup>
-              <optgroup label="Optimizer Products">
-                <option value="02 Optimization - â‚¹1,199">02 Optimization - â‚¹1,199</option>
-                <option value="03 Bat Files - â‚¹499">03 Bat Files - â‚¹499</option>
-                <option value="04 Debloater - â‚¹299">04 Debloater - â‚¹299</option>
-                <option value="06 Registry - â‚¹299">06 Registry - â‚¹299</option>
-                <option value="07 Tweaks - â‚¹399">07 Tweaks - â‚¹399</option>
-              </optgroup>
-              <optgroup label="All-in-One Bundle">
-                <option value="â˜… Full Bundle - â‚¹3,799">â˜… Full Bundle (All 7 Packs + VIP) - â‚¹3,799</option>
-              </optgroup>
-            </select>
-          </div>
 
-          {/* 3. Target Username */}
+          {/* 2. Target Username */}
           <div style={{ marginBottom: '16px' }}>
             <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '8px' }}>
               Target Client / Username
@@ -285,7 +230,7 @@ export default function LicenseModal({
             />
           </div>
 
-          {/* 4. Validity Duration */}
+          {/* 3. Validity Duration */}
           <div style={{ marginBottom: '22px' }}>
             <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '8px' }}>
               Validity Duration
@@ -304,7 +249,7 @@ export default function LicenseModal({
                 outline: 'none'
               }}
             >
-              <option value="-1">â™¾ï¸ Lifetime (Permanent / Never Expire)</option>
+              <option value="-1">♾️ Lifetime (Permanent / Never Expire)</option>
               <option value="30">30 Days (Standard Month)</option>
               <option value="7">7 Days (Starter Trial)</option>
               <option value="90">90 Days (Quarterly Season)</option>
@@ -323,7 +268,7 @@ export default function LicenseModal({
               textAlign: 'center'
             }}>
               <div style={{ fontSize: '11.5px', color: '#6ee7b7', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '6px' }}>
-                âœ“ License Key Generated &amp; Copied!
+                ✓ License Key Generated &amp; Copied!
               </div>
               <div
                 onClick={copyKey}
@@ -386,7 +331,7 @@ export default function LicenseModal({
                 boxShadow: '0 4px 14px rgba(255, 255, 255, 0.2)'
               }}
             >
-              {isSubmitting ? 'Generating...' : 'âš¡ Generate Key'}
+              {isSubmitting ? 'Generating...' : '⚡ Generate Key'}
             </button>
           </div>
         </form>
