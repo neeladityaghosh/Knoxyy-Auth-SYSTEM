@@ -22,7 +22,9 @@ import sqlite3
 import string
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from collections import defaultdict, deque
 from datetime import datetime, timezone, timedelta
 
@@ -120,6 +122,150 @@ def _load_secrets():
 SECRETS = _load_secrets()
 
 
+def _resolve_turso_config():
+    raw_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
+    token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+    if bool(raw_url) != bool(token):
+        raise RuntimeError("Both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must be set together.")
+    if not raw_url:
+        return None
+    if raw_url.startswith("libsql://"):
+        raw_url = "https://" + raw_url[len("libsql://"):]
+    if any(ch.isspace() or ord(ch) < 32 for ch in raw_url):
+        raise RuntimeError("Invalid TURSO_DATABASE_URL format.")
+    parsed = urllib.parse.urlparse(raw_url)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise RuntimeError("TURSO_DATABASE_URL must use libsql:// or https://.")
+    base_path = parsed.path.rstrip("/")
+    if base_path.endswith("/v2/pipeline"):
+        base_path = base_path[:-len("/v2/pipeline")]
+    pipeline_url = urllib.parse.urlunparse(("https", parsed.netloc, base_path + "/v2/pipeline", "", "", ""))
+    return {"pipeline_url": pipeline_url, "token": token}
+
+
+TURSO_CONFIG = _resolve_turso_config()
+DB_BACKEND = "turso" if TURSO_CONFIG else "sqlite"
+
+
+def _hrana_encode(val):
+    if val is None:
+        return {"type": "null"}
+    if isinstance(val, bool):
+        return {"type": "integer", "value": "1" if val else "0"}
+    if isinstance(val, int):
+        return {"type": "integer", "value": str(val)}
+    if isinstance(val, float):
+        return {"type": "float", "value": val}
+    if isinstance(val, (bytes, bytearray)):
+        return {"type": "blob", "base64": base64.b64encode(bytes(val)).decode("ascii")}
+    return {"type": "text", "value": str(val)}
+
+
+def _hrana_decode(cell):
+    ctype = cell.get("type")
+    if ctype == "null":
+        return None
+    if ctype == "integer":
+        return int(cell["value"])
+    if ctype == "float":
+        return float(cell["value"])
+    if ctype == "blob":
+        return base64.b64decode(cell.get("base64", ""))
+    return cell.get("value")
+
+
+class _TursoRow(dict):
+    def __init__(self, cols, values):
+        super().__init__(zip(cols, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class _TursoCursor:
+    def __init__(self, config):
+        self._config = config
+        self._rows = []
+        self._idx = 0
+        self.rowcount = -1
+
+    def execute(self, sql: str, params=()):
+        stmt = {"sql": sql}
+        if params:
+            stmt["args"] = [_hrana_encode(v) for v in params]
+        payload = json.dumps({
+            "requests": [
+                {"type": "execute", "stmt": stmt},
+                {"type": "close"},
+            ]
+        }, separators=(",", ":")).encode("utf-8")
+        req = urllib.request.Request(
+            self._config["pipeline_url"],
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self._config['token']}",
+                "Content-Type": "application/json",
+                "User-Agent": "KnoxyyAuth/2.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                if not resp.geturl().lower().startswith("https://"):
+                    raise RuntimeError("Turso endpoint redirected to non-HTTPS URL")
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"Turso HTTP {e.code}") from None
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"Turso connection failed: {e.reason}") from None
+
+        results = data.get("results") or []
+        if not results:
+            raise RuntimeError("Turso returned empty pipeline results")
+        first = results[0]
+        if first.get("type") != "ok":
+            err_msg = (first.get("error") or {}).get("message") or "Unknown SQL error"
+            raise RuntimeError(f"Turso SQL error: {err_msg}")
+        res = (first.get("response") or {}).get("result") or {}
+        cols = [c.get("name", f"col{i}") for i, c in enumerate(res.get("cols") or [])]
+        self._rows = [
+            _TursoRow(cols, [_hrana_decode(cell) for cell in row])
+            for row in (res.get("rows") or [])
+        ]
+        self._idx = 0
+        self.rowcount = int(res.get("affected_row_count") or 0)
+        return self
+
+    def fetchone(self):
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
+
+    def fetchall(self):
+        rows = self._rows[self._idx:]
+        self._idx = len(self._rows)
+        return rows
+
+
+class _TursoConnection:
+    def __init__(self, config):
+        self._config = config
+
+    def cursor(self):
+        return _TursoCursor(self._config)
+
+    def commit(self):
+        pass
+
+    def close(self):
+        pass
+
+
 def rsa_sign_sha256(message: str) -> str:
     if not SECRETS["rsa_ready"]:
         raise RuntimeError("RSA signing key not configured")
@@ -207,43 +353,57 @@ def _validate_sha256_hex(val: str) -> bool:
 
 
 def init_db():
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS licenses (
-            key TEXT PRIMARY KEY,
-            username TEXT,
-            hwid TEXT,
-            created_at TEXT,
-            expires_at TEXT,
-            is_active INTEGER DEFAULT 1,
-            last_seen TEXT,
-            ip_address TEXT,
-            force_logout INTEGER DEFAULT 0,
-            product TEXT DEFAULT 'emulator'
-        )
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS ota_manifest (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            launcher_ver TEXT DEFAULT '7.2.0',
-            launcher_url TEXT DEFAULT '',
-            launcher_sha256 TEXT DEFAULT '',
-            apk_ver TEXT DEFAULT '69.67.1',
-            apk_url TEXT DEFAULT '',
-            apk_sha256 TEXT DEFAULT '',
-            mandatory INTEGER DEFAULT 0,
-            notes TEXT DEFAULT '',
-            updated_at TEXT
-        )
-    """)
-    conn.commit()
-    cursor.execute("PRAGMA table_info(licenses)")
-    cols = [c[1] for c in cursor.fetchall()]
-    if "product" not in cols:
-        cursor.execute("ALTER TABLE licenses ADD COLUMN product TEXT DEFAULT 'emulator'")
-        conn.commit()
-    conn.close()
+    if DB_BACKEND == "sqlite":
+        db_dir = os.path.dirname(os.path.abspath(DB_FILE))
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+    attempts = 3 if DB_BACKEND == "turso" else 1
+    last_err = None
+    for attempt in range(attempts):
+        try:
+            conn = get_db()
+            cursor = conn.cursor()
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS licenses (
+                    key TEXT PRIMARY KEY,
+                    username TEXT,
+                    hwid TEXT,
+                    created_at TEXT,
+                    expires_at TEXT,
+                    is_active INTEGER DEFAULT 1,
+                    last_seen TEXT,
+                    ip_address TEXT,
+                    force_logout INTEGER DEFAULT 0,
+                    product TEXT DEFAULT 'emulator'
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ota_manifest (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    launcher_ver TEXT DEFAULT '7.2.0',
+                    launcher_url TEXT DEFAULT '',
+                    launcher_sha256 TEXT DEFAULT '',
+                    apk_ver TEXT DEFAULT '69.67.1',
+                    apk_url TEXT DEFAULT '',
+                    apk_sha256 TEXT DEFAULT '',
+                    mandatory INTEGER DEFAULT 0,
+                    notes TEXT DEFAULT '',
+                    updated_at TEXT
+                )
+            """)
+            conn.commit()
+            cursor.execute("PRAGMA table_info(licenses)")
+            cols = [c[1] for c in cursor.fetchall()]
+            if "product" not in cols:
+                cursor.execute("ALTER TABLE licenses ADD COLUMN product TEXT DEFAULT 'emulator'")
+                conn.commit()
+            conn.close()
+            return
+        except Exception as e:
+            last_err = e
+            if attempt + 1 < attempts:
+                time.sleep(1.0)
+    raise last_err
 
 
 def get_ota_manifest() -> dict:
@@ -294,6 +454,8 @@ def get_ota_manifest() -> dict:
 
 
 def get_db():
+    if DB_BACKEND == "turso":
+        return _TursoConnection(TURSO_CONFIG)
     conn = sqlite3.connect(DB_FILE, timeout=10.0)
     conn.row_factory = sqlite3.Row
     return conn
@@ -478,28 +640,28 @@ class AuthHandler(BaseHTTPRequestHandler):
 
             conn = get_db()
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM licenses")
-            total = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM licenses WHERE is_active = 1")
-            active = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM licenses WHERE is_active = 0")
-            banned = cursor.fetchone()[0]
-            cursor.execute("SELECT COUNT(*) FROM licenses WHERE hwid IS NOT NULL AND TRIM(hwid) != ''")
-            bound = cursor.fetchone()[0]
+            cursor.execute("SELECT is_active, hwid, last_seen FROM licenses")
+            rows = cursor.fetchall()
+            conn.close()
+
+            total = len(rows)
+            active = sum(1 for r in rows if r[0] == 1)
+            banned = sum(1 for r in rows if r[0] == 0)
+            bound = sum(1 for r in rows if r[1] is not None and str(r[1]).strip() != "")
 
             now_iso = datetime.now(timezone.utc)
-            cursor.execute("SELECT last_seen FROM licenses WHERE last_seen IS NOT NULL")
             online_count = 0
-            for r in cursor.fetchall():
+            for r in rows:
+                if not r[2]:
+                    continue
                 try:
-                    dt = datetime.fromisoformat(r[0])
+                    dt = datetime.fromisoformat(r[2])
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=timezone.utc)
                     if (now_iso - dt).total_seconds() < 75:
                         online_count += 1
                 except Exception:
                     pass
-            conn.close()
 
             self._send_response(200, {
                 "status": "Operational",
@@ -514,6 +676,7 @@ class AuthHandler(BaseHTTPRequestHandler):
                 "bound_hwid_keys": bound,
                 "online_keys": online_count,
                 "signed_auth": SECRETS["rsa_ready"],
+                "db_backend": DB_BACKEND,
             })
 
         elif clean_path == "/api/v1/admin/verify":
@@ -545,6 +708,7 @@ class AuthHandler(BaseHTTPRequestHandler):
                 "suite": "Knoxyy Gaming Suite",
                 "v": 2,
                 "signed": SECRETS["rsa_ready"],
+                "db_backend": DB_BACKEND,
             })
 
         elif clean_path == "/logo.png":
@@ -1089,6 +1253,7 @@ def run_server():
     print(f"[*] RSA-2048 Signing: {'ENABLED' if SECRETS['rsa_ready'] else 'MISSING KEY'}")
     print(f"[*] Admin Token Auth: {'ENABLED' if SECRETS['admin_token'] else 'NOT CONFIGURED'}")
     print(f"[*] Payload Key:      {'LOADED' if len(SECRETS['payload_key']) == 32 else 'MISSING'}")
+    print(f"[*] Database Backend: {DB_BACKEND.upper()}")
     print("=" * 65)
     try:
         server.serve_forever()
