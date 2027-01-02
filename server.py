@@ -391,6 +391,17 @@ def init_db():
                     updated_at TEXT
                 )
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sensi_manifest (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    version TEXT DEFAULT '2.1.0',
+                    url TEXT DEFAULT '',
+                    sha256 TEXT DEFAULT '',
+                    mandatory INTEGER DEFAULT 0,
+                    notes TEXT DEFAULT '',
+                    updated_at TEXT
+                )
+            """)
             conn.commit()
             cursor.execute("PRAGMA table_info(licenses)")
             cols = [c[1] for c in cursor.fetchall()]
@@ -444,6 +455,35 @@ def get_ota_manifest() -> dict:
                 "apk_ver": row["apk_ver"] or default["apk_ver"],
                 "apk_url": row["apk_url"] or "",
                 "apk_sha256": (row["apk_sha256"] or "").lower(),
+                "mandatory": bool(row["mandatory"]),
+                "notes": row["notes"] or "",
+                "updated_at": row["updated_at"] or "",
+            }
+    except Exception:
+        pass
+    return default
+
+
+def get_sensi_manifest() -> dict:
+    default = {
+        "version": "2.1.0",
+        "url": "",
+        "sha256": "",
+        "mandatory": False,
+        "notes": "",
+        "updated_at": "",
+    }
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM sensi_manifest WHERE id = 1")
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return {
+                "version": row["version"] or default["version"],
+                "url": row["url"] or "",
+                "sha256": (row["sha256"] or "").lower(),
                 "mandatory": bool(row["mandatory"]),
                 "notes": row["notes"] or "",
                 "updated_at": row["updated_at"] or "",
@@ -699,8 +739,16 @@ class AuthHandler(BaseHTTPRequestHandler):
                 return
             self._send_response(200, {"success": True, "manifest": get_ota_manifest()})
 
+        elif clean_path == "/api/v1/admin/sensi_update":
+            if not self._check_admin_auth():
+                return
+            self._send_response(200, {"success": True, "manifest": get_sensi_manifest()})
+
         elif clean_path == "/api/v1/update/manifest":
             self.handle_update_manifest()
+
+        elif clean_path == "/api/v1/update/sensi":
+            self.handle_sensi_update_manifest()
 
         elif clean_path == "/api/v1/health":
             self._send_response(200, {
@@ -791,6 +839,10 @@ class AuthHandler(BaseHTTPRequestHandler):
             if not self._check_admin_auth():
                 return
             self.handle_admin_update(body)
+        elif path == "/api/v1/admin/sensi_update":
+            if not self._check_admin_auth():
+                return
+            self.handle_admin_sensi_update(body)
         else:
             self._send_response(404, {"error": "Endpoint not found"})
 
@@ -1243,6 +1295,85 @@ class AuthHandler(BaseHTTPRequestHandler):
         conn.commit()
         conn.close()
         self._send_response(200, {"success": True, "manifest": get_ota_manifest()})
+
+    def handle_sensi_update_manifest(self):
+        client_ip = self._client_ip()
+        if not RATE_LIMITER.allow("update", client_ip, 60, 60.0):
+            self._send_response(429, {"success": False, "message": "Too many requests."})
+            return
+        if not SECRETS["rsa_ready"]:
+            self._send_response(503, {"success": False, "message": "Update signing unavailable."})
+            return
+
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        nonce = (qs.get("nonce", [""])[0] or "").strip()
+        if nonce and not NONCE_RE.match(nonce):
+            self._send_response(400, {"success": False, "message": "Invalid nonce."})
+            return
+
+        m = get_sensi_manifest()
+        ts = str(int(time.time()))
+        ver = m["version"]
+        url = m["url"]
+        sha = m["sha256"]
+        mand = "1" if m["mandatory"] else "0"
+        notes = m["notes"]
+        notes_b64 = b64u_text(notes)
+        canonical = f"SENS|1|{nonce}|{ts}|{ver}|{url}|{sha}|{mand}|{notes_b64}"
+        sig = rsa_sign_sha256(canonical)
+
+        self._send_response(200, {
+            "success": True,
+            "nonce": nonce,
+            "ts": ts,
+            "version": ver,
+            "url": url,
+            "sha256": sha,
+            "mandatory": bool(m["mandatory"]),
+            "notes": notes,
+            "notes_b64": notes_b64,
+            "updated_at": m["updated_at"],
+            "sig": sig,
+        })
+
+    def handle_admin_sensi_update(self, body: dict):
+        cur = get_sensi_manifest()
+        ver = str(body.get("version", cur["version"])).strip()
+        url = str(body.get("url", cur["url"])).strip()
+        sha = str(body.get("sha256", cur["sha256"])).strip().lower()
+        mandatory = 1 if bool(body.get("mandatory", cur["mandatory"])) else 0
+        notes = str(body.get("notes", cur["notes"]))[:500]
+
+        if not VER_RE.match(ver):
+            self._send_response(400, {"success": False, "error": "Invalid version format (expected X.Y.Z)."})
+            return
+        if not _validate_ota_url(url):
+            self._send_response(400, {"success": False, "error": "Update URL must use https://."})
+            return
+        if not _validate_sha256_hex(sha):
+            self._send_response(400, {"success": False, "error": "SHA-256 must be 64 lowercase hex chars."})
+            return
+        if url and not sha:
+            self._send_response(400, {"success": False, "error": "SHA-256 required whenever URL is set."})
+            return
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO sensi_manifest (id, version, url, sha256, mandatory, notes, updated_at)
+            VALUES (1, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                version = excluded.version,
+                url = excluded.url,
+                sha256 = excluded.sha256,
+                mandatory = excluded.mandatory,
+                notes = excluded.notes,
+                updated_at = excluded.updated_at
+        """, (ver, url, sha, mandatory, notes, now_iso))
+        conn.commit()
+        conn.close()
+        self._send_response(200, {"success": True, "manifest": get_sensi_manifest()})
 
 
 def run_server():
